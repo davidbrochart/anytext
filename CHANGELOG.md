@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 
+## [9.4.1] - 2026-12-01
+
+### Changed
+
+- Limit widget rendering to the vertical bounds of partial redraws.
+- Send ANSI output for dirty columns, preserving wide characters at the edges.
+
+### Fixed
+
+- Handle Unix terminal suspend and resume signals through AnyIO.
+
 ## [9.4.0] - 2026-11-22
 
 ### Changed
