@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 
+## [9.5.0] - 2026-12-02
+
+### Added
+
+- Add `DiffView` for unified and resizable side-by-side text comparisons,
+  with syntax highlighting, expandable context, search, direct editing, and
+  support for single-file unified patches.
+- Add an interactive DiffView example to the Widgets demo.
+
+### Fixed
+
+- Make horizontal scrollbar handles draggable when a stable vertical gutter
+  leaves only a small amount of horizontal overflow.
+
 ## [9.4.1] - 2026-12-01
 
 ### Changed
