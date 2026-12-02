@@ -313,7 +313,11 @@ async def test_horizontal_scrollbar_drags_with_small_overflow_and_stable_gutter(
         assert bar.region.width == bar.window_size == width
 
         x, y = bar.region.offset
-        await pilot.mouse_down(bar, offset=(2, 0))
+        assert await pilot.mouse_down(bar, offset=(2, 0))
+        await wait_for_diff_layout(pilot, diff, lambda: bar.grabbed is not None)
+        await pilot.hover(offset=(x + 4, y))
+        await pilot.wait_for_scheduled_animations()
+        await wait_for_diff_layout(pilot, diff, lambda: right.scroll_offset.x == 1)
         await pilot.mouse_up(offset=(x + 4, y))
         assert right.scroll_offset.x == 1
 
@@ -369,13 +373,15 @@ async def test_expand_context_from_either_end(split: bool) -> None:
         assert second.render_line(bottom + 4).text.rstrip().endswith("suffix 5")
 
         diff.split = not split
-        await wait_for_diff_layout(pilot, diff)
         if split:
             active = next(
                 child for child in diff.children if isinstance(child, ScrollView)
             )
         else:
             active = diff.query_one(SplitPane).first
+        await wait_for_diff_layout(
+            pilot, diff, lambda: active.render_line(0).text.strip() == "↑ 4 hidden"
+        )
         assert find_gap(active, "↑ 4 hidden") == 0
 
         diff.set_text(original, modified)
