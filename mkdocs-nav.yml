@@ -155,6 +155,7 @@ nav:
           - "widgets/collapsible.md"
           - "widgets/content_switcher.md"
           - "widgets/data_table.md"
+          - "widgets/diff_view.md"
           - "widgets/digits.md"
           - "widgets/directory_tree.md"
           - "widgets/floating_window.md"

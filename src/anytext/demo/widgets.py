@@ -20,6 +20,7 @@ from anytext.widgets import (
     Button,
     Checkbox,
     DataTable,
+    DiffView,
     Digits,
     FloatingWindow,
     Footer,
@@ -154,6 +155,98 @@ class SplitPanes(containers.VerticalGroup):
     def toggle_dividers(self, event: Switch.Changed) -> None:
         for split in self.query(SplitPane):
             split.show_divider = event.value
+
+
+class DiffViews(containers.VerticalGroup):
+    """Compare two versions of a configuration file."""
+
+    DEFAULT_CLASSES = "column"
+    DEFAULT_CSS = """
+    DiffViews {
+        #diff-search-controls { height: 3; align-vertical: middle; }
+        #diff-search { width: 1fr; }
+        #diff-search-controls Button { min-width: 5; }
+        #diff-match-count { width: 9; text-align: center; }
+        DiffView {
+            height: 10;
+            border: round $primary;
+        }
+    }
+    """
+
+    def compose(self) -> ComposeResult:
+        yield Markdown(
+            "## Diff view\n\nCompare two versions of a text file. "
+            "Drag the divider or focus it and use the arrow keys to resize the columns. "
+            "Click an arrow beside hidden lines to show more context. "
+            "Click a line to edit it in place. Escape leaves editing."
+        )
+        with containers.ItemGrid(min_column_width=18):
+            yield Checkbox("Side by side", value=True, id="diff-split")
+            yield Checkbox("Wrap lines", value=True, id="diff-wrap")
+            yield Checkbox("Show markers", value=True, id="diff-markers")
+        with containers.HorizontalGroup(id="diff-search-controls"):
+            yield Input(placeholder="Find in diff", id="diff-search")
+            yield Label("", id="diff-match-count")
+            yield Button("↑", id="diff-previous", tooltip="Previous match")
+            yield Button("↓", id="diff-next", tooltip="Next match")
+        header = (
+            '"""Retry helpers for network requests."""\n'
+            "\n"
+            "from __future__ import annotations\n"
+            "\n"
+            "\n"
+            "def retry_delay(attempt: int) -> float:\n"
+        )
+        footer = '\n\nif __name__ == "__main__":\n    print(retry_delay(2))\n'
+        diff = DiffView(
+            header + '    """Wait before retrying."""\n'
+            "    delay = 0.5 * 2 ** attempt\n"
+            '    print("Retrying")\n'
+            "    return delay\n" + footer,
+            header + '    """Wait before retrying, up to 30 seconds."""\n'
+            "    delay = 1.0 * 2 ** attempt\n"
+            "    return min(delay, 30)\n"
+            "\n"
+            "DEFAULT_ATTEMPTS = 3\n" + footer,
+            split=True,
+            language="python",
+            context_lines=1,
+            editable=True,
+        )
+        diff.border_title = "retry.py"
+        yield diff
+
+    @on(Checkbox.Changed, "#diff-split, #diff-wrap, #diff-markers")
+    def update_diff(self, event: Checkbox.Changed) -> None:
+        diff = self.query_one(DiffView)
+        match event.checkbox.id:
+            case "diff-split":
+                diff.split = event.value
+            case "diff-wrap":
+                diff.wrap = event.value
+            case "diff-markers":
+                diff.annotations = event.value
+
+    @on(Input.Changed, "#diff-search")
+    def search_diff(self, event: Input.Changed) -> None:
+        self.query_one(DiffView).search(event.value)
+
+    @on(Input.Submitted, "#diff-search")
+    @on(Button.Pressed, "#diff-next")
+    def next_diff_match(self) -> None:
+        self.query_one(DiffView).next_match()
+
+    @on(Button.Pressed, "#diff-previous")
+    def previous_diff_match(self) -> None:
+        self.query_one(DiffView).previous_match()
+
+    @on(DiffView.SearchChanged)
+    def _show_match_count(self) -> None:
+        diff = self.query_one(DiffView)
+        query = self.query_one("#diff-search", Input).value
+        count = f"{diff.match_index}/{diff.match_count}" if query else ""
+        self.query_one("#diff-match-count", Label).update(count)
 
 
 class FloatingWindows(containers.VerticalGroup):
@@ -874,6 +967,7 @@ class WidgetsScreen(PageScreen):
         with lazy.Reveal(containers.VerticalScroll(can_focus=True)):
             yield Markdown(WIDGETS_MD, classes="column")
             yield Buttons()
+            yield DiffViews()
             yield SplitPanes()
             yield FloatingWindows()
             yield Checkboxes()

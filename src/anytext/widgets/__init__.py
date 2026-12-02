@@ -15,6 +15,7 @@ if typing.TYPE_CHECKING:
     from anytext.widgets._collapsible import Collapsible
     from anytext.widgets._content_switcher import ContentSwitcher
     from anytext.widgets._data_table import DataTable
+    from anytext.widgets._diff_view import DiffView
     from anytext.widgets._digits import Digits
     from anytext.widgets._directory_tree import DirectoryTree
     from anytext.widgets._floating_window import FloatingWindow
@@ -58,6 +59,7 @@ __all__ = [
     "Collapsible",
     "ContentSwitcher",
     "DataTable",
+    "DiffView",
     "Digits",
     "DirectoryTree",
     "FloatingWindow",
