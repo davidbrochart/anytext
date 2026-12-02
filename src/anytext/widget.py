@@ -4112,6 +4112,9 @@ class Widget(DOMNode):
                 scrollbar.window_size = window_region.height
                 yield scrollbar, scrollbar_region
         elif show_horizontal_scrollbar:
+            # A stable vertical gutter still reduces the viewport when its bar is hidden.
+            if scrollbar_size_vertical:
+                region, _ = region.split_vertical(-scrollbar_size_vertical)
             window_region, scrollbar_region = region.split_horizontal(
                 region.height - scrollbar_size_horizontal
             )
