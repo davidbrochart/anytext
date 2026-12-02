@@ -1,6 +1,10 @@
+from collections.abc import Callable
+
+import anyio
 import pytest
 
 from anytext.app import App, ComposeResult
+from anytext.pilot import Pilot
 from anytext.scroll_view import ScrollView
 from anytext.widgets import DiffView, SplitPane
 
@@ -14,11 +18,48 @@ class DiffApp(App):
         yield self.diff
 
 
+async def wait_for_diff_layout(
+    pilot: Pilot, diff: DiffView, ready: Callable[[], bool] | None = None
+) -> None:
+    """Wait for active panes to be laid out and their diff rows to be rendered."""
+    split = diff.query_one(SplitPane)
+    unified = next(child for child in diff.children if isinstance(child, ScrollView))
+    with anyio.fail_after(5):
+        while True:
+            await pilot.pause()
+            if diff.split:
+                first, second = split.first, split.second
+                laid_out = (
+                    split.display
+                    and split.content_size == diff.content_size
+                    and split.first_size + split.second_size + 1 == split.size.width
+                    and first.size.width == split.first_size > 0
+                    and second.size.width == split.second_size > 0
+                    and first.scrollable_content_region.height
+                    == second.scrollable_content_region.height
+                )
+                viewports = (first, second)
+            else:
+                laid_out = unified.display and bool(unified.size)
+                viewports = (unified,)
+            if (
+                laid_out
+                and not diff._rebuild_pending
+                and all(
+                    pane.virtual_size.height > 0 or not diff._split_rows
+                    for pane in viewports
+                )
+                and (ready is None or ready())
+            ):
+                return
+            await anyio.sleep(0.01)
+
+
 @pytest.mark.parametrize("annotations", [True, False])
 async def test_split_wrap_exact_fit_and_alignment(annotations: bool) -> None:
     diff = DiffView("short\nanchor\n", split=True, annotations=annotations)
     async with DiffApp(diff).run_test(size=(35, 8)) as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         panes = diff.query_one(SplitPane)
         left, right_pane = panes.first, panes.second
         right_width = right_pane.scrollable_content_region.width
@@ -46,7 +87,7 @@ async def test_intraline_highlight_is_based_on_source_text() -> None:
     after = before.replace("20%", "auto")
     diff = DiffView(before, after, language="css")
     async with DiffApp(diff).run_test() as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         unified = next(
             child for child in diff.children if isinstance(child, ScrollView)
         )
@@ -72,6 +113,7 @@ async def test_layout_and_wrap_can_change_after_mount() -> None:
     modified = original.upper() + "long " * 20 + "\n"
     diff = DiffView(original, modified)
     async with DiffApp(diff).run_test(size=(34, 8)) as pilot:
+        await wait_for_diff_layout(pilot, diff)
         unified = next(
             child for child in diff.children if isinstance(child, ScrollView)
         )
@@ -79,21 +121,24 @@ async def test_layout_and_wrap_can_change_after_mount() -> None:
         assert unified.max_scroll_x == 0
         diff.split = True
         diff.wrap = False
-        await pilot.pause()
         right = diff.query_one(SplitPane).second
+        await wait_for_diff_layout(pilot, diff, lambda: right.max_scroll_x > 0)
         assert right.max_scroll_x > 0
         right.scroll_to(x=right.max_scroll_x, animate=False)
         await pilot.pause()
         assert right.scroll_x > 0
         diff.wrap = True
-        await pilot.pause()
+        await wait_for_diff_layout(
+            pilot, diff, lambda: not right.show_horizontal_scrollbar
+        )
         assert right.max_scroll_x == 0
         assert right.scroll_x == 0
 
 
 async def test_missing_final_newline_is_visible() -> None:
     diff = DiffView("line\n", "line")
-    async with DiffApp(diff).run_test():
+    async with DiffApp(diff).run_test() as pilot:
+        await wait_for_diff_layout(pilot, diff)
         unified = next(
             child for child in diff.children if isinstance(child, ScrollView)
         )
@@ -104,7 +149,7 @@ async def test_divider_resize_rewraps_and_keeps_split_scroll_in_sync() -> None:
     context = "".join(f"context {number}\n" for number in range(30))
     diff = DiffView("short\n" + context, "x" * 22 + "\n" + context, split=True)
     async with DiffApp(diff).run_test(size=(45, 8)) as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         panes = diff.query_one(SplitPane)
         left, right = panes.first, panes.second
         starting_width = panes.first_size
@@ -114,6 +159,14 @@ async def test_divider_resize_rewraps_and_keeps_split_scroll_in_sync() -> None:
         x, y = divider.region.offset
         await pilot.mouse_down(divider)
         await pilot.mouse_up(offset=(x - 6, y))
+        await wait_for_diff_layout(
+            pilot,
+            diff,
+            lambda: (
+                panes.first_size == starting_width - 6
+                and right.virtual_size.height == 31
+            ),
+        )
         assert panes.first_size == starting_width - 6
         assert left.virtual_size.height == right.virtual_size.height == 31
         assert "context 0" in left.render_line(1).text
@@ -123,6 +176,14 @@ async def test_divider_resize_rewraps_and_keeps_split_scroll_in_sync() -> None:
         await pilot.press("right")
         assert panes.first_size == starting_width - 5
         await pilot.press("left")
+        await wait_for_diff_layout(
+            pilot,
+            diff,
+            lambda: (
+                panes.first_size == starting_width - 6
+                and right.virtual_size.height == 31
+            ),
+        )
 
         left.scroll_to(y=6, animate=False)
         await pilot.pause()
@@ -135,7 +196,7 @@ async def test_divider_resize_rewraps_and_keeps_split_scroll_in_sync() -> None:
 
         diff.wrap = False
         diff.set_text("short\n" + context, "x" * 60 + "\n" + context)
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff, lambda: right.show_horizontal_scrollbar)
         assert left.max_scroll_x == 0 < right.max_scroll_x
         assert not left.show_horizontal_scrollbar
         assert right.show_horizontal_scrollbar
@@ -150,7 +211,11 @@ async def test_divider_resize_rewraps_and_keeps_split_scroll_in_sync() -> None:
         assert left.scroll_offset.y == right.scroll_offset.y == right.max_scroll_y
 
         await pilot.resize_terminal(160, 8)
-        await pilot.pause()
+        await wait_for_diff_layout(
+            pilot,
+            diff,
+            lambda: panes.size.width == 160 and not right.show_horizontal_scrollbar,
+        )
         assert not left.show_horizontal_scrollbar
         assert not right.show_horizontal_scrollbar
         assert left.scroll_offset.x == right.scroll_offset.x == 0
@@ -168,7 +233,7 @@ async def test_syntax_colors_and_diff_backgrounds_compose() -> None:
         language="python",
     )
     async with DiffApp(diff).run_test(size=(80, 8)) as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         panes = diff.query_one(SplitPane)
         segments = list(panes.second.render_line(1))
         keyword = next(segment for segment in segments if segment.text == "return")
@@ -197,7 +262,7 @@ async def test_horizontal_scroll_preserves_changed_row_background(split: bool) -
         wrap=False,
     )
     async with DiffApp(diff).run_test(size=(40, 8)) as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         if split:
             panes = diff.query_one(SplitPane)
             changes = [(panes.first, 0), (panes.second, 0)]
@@ -236,15 +301,15 @@ async def test_horizontal_scrollbar_drags_with_small_overflow_and_stable_gutter(
 ):
     diff = DiffView("short\n", split=True, wrap=False)
     async with DiffApp(diff).run_test(size=(80, 8)) as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         right = diff.query_one(SplitPane).second
         width = right.scrollable_content_region.width
         # The line fits in the full pane but overflows the viewport by one cell.
         diff.set_text("short\n", "x" * (width - 2) + "\n")
-        await pilot.pause()
+        bar = right.horizontal_scrollbar
+        await wait_for_diff_layout(pilot, diff, lambda: bar.region.width > 0)
         assert not right.show_vertical_scrollbar
         assert right.max_scroll_x == 1
-        bar = right.horizontal_scrollbar
         assert bar.region.width == bar.window_size == width
 
         x, y = bar.region.offset
@@ -267,7 +332,7 @@ async def test_expand_context_from_either_end(split: bool) -> None:
     modified = original.replace("old", "new")
     diff = DiffView(original, modified, split=split, context_lines=1)
     async with DiffApp(diff).run_test(size=(80, 50)) as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         if split:
             panes = diff.query_one(SplitPane)
             first, second = panes.first, panes.second
@@ -304,7 +369,7 @@ async def test_expand_context_from_either_end(split: bool) -> None:
         assert second.render_line(bottom + 4).text.rstrip().endswith("suffix 5")
 
         diff.split = not split
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         if split:
             active = next(
                 child for child in diff.children if isinstance(child, ScrollView)
@@ -338,7 +403,7 @@ async def test_unified_patch_preserves_hunk_numbers_without_gap_rows(
     )
     diff = DiffView.from_unified_diff(patch, split=split)
     async with DiffApp(diff).run_test(size=(90, 12)) as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         if split:
             panes = diff.query_one(SplitPane)
             old, new = panes.first, panes.second
@@ -371,7 +436,7 @@ async def test_unified_patch_handles_whole_file_insertion_and_deletion(
 ) -> None:
     diff = DiffView.from_unified_diff(f"{header}\n{body}\n")
     async with DiffApp(diff).run_test() as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         view = next(child for child in diff.children if isinstance(child, ScrollView))
         assert view.virtual_size.height == 1
         rendered = view.render_line(0).text
@@ -404,7 +469,7 @@ async def test_search_navigates_every_displayed_occurrence(
         context_lines=1,
     )
     async with DiffApp(diff).run_test(size=(80, 8)) as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         if split:
             panes = diff.query_one(SplitPane)
             old, new = panes.first, panes.second
@@ -474,7 +539,7 @@ async def test_patch_search_scrolls_to_match_at_end_of_long_line(wrap: bool) -> 
         f"@@ -10 +10 @@\n-removed\n+{prefix}query\n", split=True, wrap=wrap
     )
     async with DiffApp(diff).run_test(size=(45, 6)) as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         assert diff.search("query") == 1
         await pilot.pause()
         panes = diff.query_one(SplitPane)
@@ -499,13 +564,13 @@ async def test_patch_search_scrolls_to_match_at_end_of_long_line(wrap: bool) -> 
 async def test_search_navigation_follows_display_order_and_updates_with_text() -> None:
     diff = DiffView("old 1 query\nold 2 query\n", "new 1 query\nnew 2 query\n")
     async with DiffApp(diff).run_test(size=(80, 8)) as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         assert diff.search("query") == 4
         assert diff.next_match() and diff.match_index == 2
 
         # The second removal is the third result in split view.
         diff.split = True
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         assert diff.match_index == 3
 
         diff.set_text("unrelated\n", "another query\n")
@@ -516,7 +581,7 @@ async def test_search_navigation_follows_display_order_and_updates_with_text() -
 async def test_editing_one_source_preserves_the_other_and_refreshes_search() -> None:
     diff = DiffView("old\r\n", "new\n")
     async with DiffApp(diff).run_test() as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         assert diff.search("needle") == 0
         diff.modified_text = "needle\n"
         assert diff.original_text == "old\r\n"
@@ -545,7 +610,7 @@ async def test_typing_in_split_view_updates_the_diff_without_opening_an_editor()
 ):
     diff = DiffView("old\r\nanchor\r\n", "new\nanchor\n", split=True, editable=True)
     async with DiffApp(diff).run_test(size=(80, 12)) as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         panes = diff.query_one(SplitPane)
         old, new = panes.first, panes.second
         assert diff.search("needle") == 0
@@ -575,7 +640,7 @@ async def test_typing_in_split_view_updates_the_diff_without_opening_an_editor()
 async def test_unified_view_edits_either_source_on_a_shared_line() -> None:
     diff = DiffView("same\n", "same\n", editable=True)
     async with DiffApp(diff).run_test(size=(50, 8)) as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         view = next(child for child in diff.children if isinstance(child, ScrollView))
         await pilot.click(view, offset=(1, 0))
         await pilot.press("X", "backspace", "Y")
@@ -586,7 +651,7 @@ async def test_unified_view_edits_either_source_on_a_shared_line() -> None:
 async def test_empty_source_can_be_edited_and_accepts_a_trailing_newline() -> None:
     diff = DiffView("", "", split=True, editable=True)
     async with DiffApp(diff).run_test(size=(50, 8)) as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         right = diff.query_one(SplitPane).second
         await pilot.click(right, offset=(0, 0))
         await pilot.press("a", "enter", "b")
@@ -603,7 +668,7 @@ async def test_missing_line_pattern_fills_each_pane_when_scrolled() -> None:
         wrap=False,
     )
     async with DiffApp(diff).run_test(size=(50, 8)) as pilot:
-        await pilot.pause()
+        await wait_for_diff_layout(pilot, diff)
         panes = diff.query_one(SplitPane)
         for viewport, y in ((panes.first, 2), (panes.second, 0)):
             width = viewport.scrollable_content_region.width
