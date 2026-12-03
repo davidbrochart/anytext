@@ -4245,7 +4245,9 @@ class Widget(DOMNode):
                 self._set_dirty()
             self._size = size
             if layout:
-                self.virtual_size = virtual_size
+                # The compositor has already laid out this geometry. Preserve
+                # reactive notifications without asking it to lay out again.
+                Widget.virtual_size._set(self, virtual_size, refresh=False)
             else:
                 self.set_reactive(Widget.virtual_size, virtual_size)
             self._container_size = container_size
