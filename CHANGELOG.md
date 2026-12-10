@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 
+## [9.6.0] - 2026-12-10
+
+### Added
+
+- Support mouse text selection and copying in read-only DiffView widgets.
+
+### Changed
+
+- Show diff markers after the line numbers with a space before the source text.
+
+### Fixed
+
+- Avoid redundant layout passes after size updates.
+
 ## [9.5.0] - 2026-12-02
 
 ### Added
