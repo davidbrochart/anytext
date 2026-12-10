@@ -63,7 +63,7 @@ async def test_split_wrap_exact_fit_and_alignment(annotations: bool) -> None:
         panes = diff.query_one(SplitPane)
         left, right_pane = panes.first, panes.second
         right_width = right_pane.scrollable_content_region.width
-        available = right_width - 2 - annotations
+        available = right_width - 2 - 2 * annotations
         right = "a" * available + "b" * available
         diff.set_text("short\nanchor\n", f"{right}\nanchor\n")
         await pilot.pause()
@@ -147,7 +147,7 @@ async def test_missing_final_newline_is_visible() -> None:
 
 async def test_divider_resize_rewraps_and_keeps_split_scroll_in_sync() -> None:
     context = "".join(f"context {number}\n" for number in range(30))
-    diff = DiffView("short\n" + context, "x" * 22 + "\n" + context, split=True)
+    diff = DiffView("short\n" + context, "x" * 21 + "\n" + context, split=True)
     async with DiffApp(diff).run_test(size=(45, 8)) as pilot:
         await wait_for_diff_layout(pilot, diff)
         panes = diff.query_one(SplitPane)
@@ -305,7 +305,7 @@ async def test_horizontal_scrollbar_drags_with_small_overflow_and_stable_gutter(
         right = diff.query_one(SplitPane).second
         width = right.scrollable_content_region.width
         # The line fits in the full pane but overflows the viewport by one cell.
-        diff.set_text("short\n", "x" * (width - 2) + "\n")
+        diff.set_text("short\n", "x" * (width - 3) + "\n")
         bar = right.horizontal_scrollbar
         await wait_for_diff_layout(pilot, diff, lambda: bar.region.width > 0)
         assert not right.show_vertical_scrollbar
@@ -321,7 +321,7 @@ async def test_horizontal_scrollbar_drags_with_small_overflow_and_stable_gutter(
         await pilot.mouse_up(offset=(x + 4, y))
         assert right.scroll_offset.x == 1
 
-        diff.set_text("short\n", "x" * (width - 3) + "\n")
+        diff.set_text("short\n", "x" * (width - 4) + "\n")
         await pilot.pause()
         assert right.max_scroll_x == 0
         assert not right.show_horizontal_scrollbar
@@ -423,12 +423,13 @@ async def test_unified_patch_preserves_hunk_numbers_without_gap_rows(
         new_lines = [
             new.render_line(y).text.strip() for y in range(new.virtual_size.height)
         ]
-        assert old_lines[0].endswith("8 same")
+        assert old_lines[0].split()[-2:] == ["8", "same"]
         assert len(old_lines) == (4 if split else 6)
         assert len(new_lines) == len(old_lines)
-        assert "-20" in next(line for line in old_lines if "end old" in line)
+        old_end = next(line for line in old_lines if "end old" in line)
+        assert old_end.endswith("- end old ⟨no newline⟩") and "20" in old_end
         new_end = next(line for line in new_lines if "end new" in line)
-        assert "21" in new_end and "⟨no newline⟩" in new_end
+        assert new_end.endswith("+ end new ⟨no newline⟩") and "21" in new_end
         assert any("10" in line and "extra" in line for line in new_lines)
         diff.set_text("a\n", "b\n")
         assert old.render_line(0).text.strip().endswith("a")
@@ -446,8 +447,7 @@ async def test_unified_patch_handles_whole_file_insertion_and_deletion(
         view = next(child for child in diff.children if isinstance(child, ScrollView))
         assert view.virtual_size.height == 1
         rendered = view.render_line(0).text
-        assert rendered.startswith(body[0])
-        assert rendered[1:].split() == ["1", body[1:]]
+        assert rendered.split() == ["1", body[0], body[1:]]
 
 
 @pytest.mark.parametrize(
@@ -620,14 +620,14 @@ async def test_typing_in_split_view_updates_the_diff_without_opening_an_editor()
         panes = diff.query_one(SplitPane)
         old, new = panes.first, panes.second
         assert diff.search("needle") == 0
-        await pilot.click(new, offset=(4, 0))
+        await pilot.click(new, offset=(5, 0))
         assert pilot.app.focused is new
         await pilot.press("X", "end", "backspace", "enter", "Y")
         assert diff.modified_text == "nXe\nY\nanchor\n"
         assert diff.original_text == "old\r\nanchor\r\n"
         assert not diff.query("TextArea")
 
-        await pilot.click(old, offset=(3, 0))
+        await pilot.click(old, offset=(4, 0))
         await pilot.press("end", "delete")
         assert diff.original_text == "oldanchor\r\n"
         await pilot.press("escape", "Z")

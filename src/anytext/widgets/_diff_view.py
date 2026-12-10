@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from itertools import accumulate, groupby, zip_longest
 
-from rich.cells import chop_cells, get_character_cell_size
+from rich.cells import cell_len, chop_cells, get_character_cell_size
 from rich.segment import Segment
 from rich.style import Style as RichStyle
 from rich.syntax import Syntax
@@ -18,6 +18,7 @@ from anytext.geometry import Size
 from anytext.message import Message
 from anytext.reactive import var
 from anytext.scroll_view import ScrollView
+from anytext.selection import Selection
 from anytext.strip import Strip
 from anytext.style import Style
 from anytext.widget import Widget
@@ -184,6 +185,37 @@ class _DiffViewport(ScrollView, can_focus=True):
         if self._view._editing_viewport is self:
             self._view._leave_editing()
 
+    @property
+    def allow_select(self) -> bool:
+        return not self._view.editable
+
+    def _selected_rows(
+        self, selection: Selection
+    ) -> Iterator[tuple[_RenderedRow, str]]:
+        first = selection.start.y if selection.start is not None else 0
+        last = selection.end.y + 1 if selection.end is not None else len(self._lines)
+        for y in range(max(0, first), min(last, len(self._lines))):
+            row = self._lines[y]
+            span = selection.get_span(y)
+            if row.source is None or span is None:
+                continue
+            start, end = span
+            if end != -1 and end <= row.gutter_width:
+                continue
+            text = row.strip.text
+            yield row, text[max(start, row.gutter_width) : None if end == -1 else end]
+
+    def get_selection(self, selection: Selection) -> tuple[str, str] | None:
+        lines: list[str] = []
+        previous = None
+        for row, text in self._selected_rows(selection):
+            if previous == row.source:
+                lines[-1] += text
+            else:
+                lines.append(text)
+                previous = row.source
+        return ("\n".join(lines), "\n") if lines else None
+
     def render_line(self, y: int) -> Strip:
         x, top = self.scroll_offset
         width = self.scrollable_content_region.width
@@ -191,9 +223,37 @@ class _DiffViewport(ScrollView, can_focus=True):
             row = self._lines[top + y]
             if row.pinned:
                 x = 0
-            if x >= row.strip.cell_length:
+            line = row.strip
+            if x >= line.cell_length:
                 return Strip.blank(width, row.fill)
-            return row.strip.crop_extend(x, x + width, row.fill)
+            selection = self.text_selection
+            span = selection.get_span(top + y) if selection is not None else None
+            if span is not None and row.source is not None:
+                start, end = span
+                text = line.text
+                first = cell_len(text[: max(start, row.gutter_width)])
+                last = line.cell_length if end == -1 else cell_len(text[:end])
+                if first < last:
+                    highlight = self.screen.get_component_rich_style(
+                        "screen--selection"
+                    )
+                    line = Strip.join(
+                        [
+                            line.crop(0, first),
+                            Strip(
+                                Segment.apply_style(
+                                    line.crop(first, last),
+                                    post_style=RichStyle(bgcolor=highlight.bgcolor),
+                                ),
+                                last - first,
+                            ),
+                            line.crop(last),
+                        ]
+                    )
+            start_offset = len(line.crop(0, x).text)
+            return line.crop_extend(x, x + width, row.fill).apply_offsets(
+                start_offset, top + y
+            )
         return Strip.blank(width, self.rich_style)
 
 
@@ -469,7 +529,7 @@ class DiffView(Widget):
         else:
             side, number = row.source
             if row.other_source is not None and x < row.gutter_width:
-                number_side = int(x > self._digits + self.annotations)
+                number_side = int(x > self._digits)
                 if number_side != side:
                     side, number = row.other_source
             cell = max(0, x - row.gutter_width)
@@ -1198,7 +1258,7 @@ class DiffView(Widget):
             content += Content(" ⟨no newline⟩")
         content = content.expand_tabs(4)
         if self.annotations:
-            prefix = line.marker + prefix
+            prefix += line.marker + " "
         if self.wrap:
             # Leave room for a wide character on narrow terminals.
             prefix = prefix[: max(0, width - 2)]
@@ -1239,7 +1299,7 @@ class DiffView(Widget):
                     strip.crop(0, width) if self.wrap else strip,
                     styles.body,
                     match_column=match_column,
-                    source=(side, line.number) if self.editable else None,
+                    source=(side, line.number),
                     other_source=other_source,
                     body_offset=body_offset,
                     gutter_width=len(prefix),
