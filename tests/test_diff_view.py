@@ -158,17 +158,23 @@ async def test_outer_divider_resizes_diff_without_rebuilding_during_drag(wrap):
     async with SplitApp().run_test(size=(120, 20)) as pilot:
         await wait_for_diff_layout(pilot, diff)
         left, right = diff._panes.first, diff._panes.second
-        rows = left._lines, right._lines
         width = left.size.width
-        x, y = outer.divider.region.offset
+        divider = outer.divider
+        x, y = divider.region.offset
         assert right.virtual_size.height == 2
         assert not right.show_horizontal_scrollbar
 
-        assert await pilot.mouse_down(outer.divider)
+        assert await pilot.mouse_down(divider)
+        # Mouse-down delivery is queued. Take the baseline once the drag owns capture.
+        await wait_for_diff_layout(
+            pilot, diff, lambda: pilot.app.mouse_captured is divider
+        )
+        rows = left._lines, right._lines
         if wrap:
             diff.notify_style_update()
         await pilot.hover(offset=(x - 24, y))
         await wait_for_diff_layout(pilot, diff, lambda: left.size.width < width)
+        assert pilot.app.mouse_captured is divider
         assert left._lines is rows[0] and right._lines is rows[1]
         assert left.render_line(0).text == "╱" * left.scrollable_content_region.width
 
