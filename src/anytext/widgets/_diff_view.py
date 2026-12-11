@@ -979,13 +979,18 @@ class DiffView(Widget):
     def _resize_wrapped(self) -> None:
         if not self.is_mounted:
             return
-        captured = self.app.mouse_captured
-        if isinstance(captured, _SplitPaneDivider) and captured.defer_until_drag_ends(
-            self._resize_wrapped
-        ):
+        if self._defer_wrapped_rebuild():
             return
         self._update_layout()
         self._queue_rebuild()
+
+    def _defer_wrapped_rebuild(self) -> bool:
+        captured = self.app.mouse_captured
+        return (
+            self.wrap
+            and isinstance(captured, _SplitPaneDivider)
+            and captured.defer_until_drag_ends(self._resize_wrapped)
+        )
 
     def _update_layout(self) -> None:
         minimum_width = self._panes.min_first + self._panes.min_second + 1
@@ -1031,6 +1036,9 @@ class DiffView(Widget):
 
     def _rebuild(self) -> None:
         self._rebuild_pending = False
+        # A queued rebuild can arrive after the divider has captured the mouse.
+        if self._defer_wrapped_rebuild():
+            return
         self._highlight_source()
         base = self.rich_style
         component = self.get_component_rich_style

@@ -165,6 +165,8 @@ async def test_outer_divider_resizes_diff_without_rebuilding_during_drag(wrap):
         assert not right.show_horizontal_scrollbar
 
         assert await pilot.mouse_down(outer.divider)
+        if wrap:
+            diff.notify_style_update()
         await pilot.hover(offset=(x - 24, y))
         await wait_for_diff_layout(pilot, diff, lambda: left.size.width < width)
         assert left._lines is rows[0] and right._lines is rows[1]
