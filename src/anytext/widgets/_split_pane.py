@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from math import isfinite
 from typing import ClassVar, Iterator, Literal
 
@@ -99,6 +100,7 @@ class _SplitPaneDivider(Widget, can_focus=True):
         self._drag_position = 0.5
         self._drag_targets: list[tuple[SplitPane, int, float]] | None = None
         self._drag_bounds: tuple[SplitPane, Size, Size] | None = None
+        self._after_drag: set[Callable[[], None]] = set()
         self.tooltip = "Drag to resize; arrows adjust, Enter resets"
 
     def render(self) -> str:
@@ -146,6 +148,12 @@ class _SplitPaneDivider(Widget, can_focus=True):
         # through a wide character would replace it with spaces.
         return self.split_pane.show_divider
 
+    def defer_until_drag_ends(self, callback: Callable[[], None]) -> bool:
+        if self._drag_origin is None:
+            return False
+        self._after_drag.add(callback)
+        return True
+
     def cancel_drag(self) -> None:
         self._drag_origin = None
         self._drag_targets = None
@@ -153,6 +161,9 @@ class _SplitPaneDivider(Widget, can_focus=True):
         self.remove_class("-dragging")
         if self.is_mounted:
             self.release_mouse()
+        callbacks, self._after_drag = self._after_drag, set()
+        for callback in callbacks:
+            callback()
 
     def _resize_bounds_changed(self) -> bool:
         """Distinguish terminal/container resizing from our own divider changes."""
