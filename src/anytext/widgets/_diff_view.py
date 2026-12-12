@@ -22,7 +22,7 @@ from anytext.selection import Selection
 from anytext.strip import Strip
 from anytext.style import Style
 from anytext.widget import Widget
-from anytext.widgets._split_pane import SplitPane
+from anytext.widgets._split_pane import SplitPane, _SplitPaneDivider
 
 
 @dataclass(frozen=True)
@@ -77,6 +77,7 @@ class _RenderedRow:
     gutter_width: int = 0
     body: str = ""
     caret_column: int | None = None
+    gap: bool = False
 
 
 class _DiffViewport(ScrollView, can_focus=True):
@@ -94,9 +95,11 @@ class _DiffViewport(ScrollView, can_focus=True):
         super().__init__(classes=classes)
         self._view = view
         self._lines: list[_RenderedRow] = []
+        self._has_lines = False
 
     def set_lines(self, lines: list[_RenderedRow], wrap: bool) -> None:
         self._lines = lines
+        self._has_lines = True
         width = (
             0
             if wrap
@@ -104,15 +107,19 @@ class _DiffViewport(ScrollView, can_focus=True):
                 (line.strip.cell_length for line in lines if not line.pinned), default=0
             )
         )
-        self.styles.overflow_x = (
-            "scroll" if width > self.scrollable_content_region.width else "hidden"
-        )
+        self.styles.scrollbar_gutter = "stable" if wrap else "auto"
+        self.styles.overflow_x = "hidden" if wrap else "auto"
         self.virtual_size = Size(width, len(lines))
         self._scroll_update(self.virtual_size)
         self.refresh()
 
     def _on_resize(self) -> None:
-        self._view._queue_rebuild()
+        if self._view.wrap:
+            self._view._resize_wrapped()
+        elif not self._has_lines:
+            self._view._queue_rebuild()
+        else:
+            self._view._align_split_scrollbars()
 
     def watch_scroll_y(self, old_value: float, new_value: float) -> None:
         super().watch_scroll_y(old_value, new_value)
@@ -221,6 +228,8 @@ class _DiffViewport(ScrollView, can_focus=True):
         width = self.scrollable_content_region.width
         if 0 <= top + y < len(self._lines):
             row = self._lines[top + y]
+            if row.gap:
+                return Strip([Segment("╱" * width, row.fill)], width)
             if row.pinned:
                 x = 0
             line = row.strip
@@ -914,7 +923,7 @@ class DiffView(Widget):
         self._expanded_context[key] = start, end
         self._rebuild()
 
-    def _context_row(self, gap: _ContextGap, width: int) -> _RenderedRow:
+    def _context_row(self, gap: _ContextGap) -> _RenderedRow:
         style = self.get_component_rich_style("diff-view--context")
         segments = []
         for enabled, arrow, direction in (
@@ -927,7 +936,7 @@ class DiffView(Widget):
                     Segment(f"{arrow} ", style + RichStyle(meta={"@click": action}))
                 )
         segments.append(Segment(f"{gap.count} hidden", style))
-        return _RenderedRow(Strip(segments).crop(0, width), style, pinned=True)
+        return _RenderedRow(Strip(segments), style, pinned=True)
 
     @staticmethod
     def _changed_line(lines: list[str], index: int, marker: str) -> _Line:
@@ -962,7 +971,26 @@ class DiffView(Widget):
         self._update_layout()
 
     def _on_resize(self) -> None:
+        if self.wrap:
+            self._resize_wrapped()
+        else:
+            self._update_layout()
+
+    def _resize_wrapped(self) -> None:
+        if not self.is_mounted:
+            return
+        if self._defer_wrapped_rebuild():
+            return
         self._update_layout()
+        self._queue_rebuild()
+
+    def _defer_wrapped_rebuild(self) -> bool:
+        captured = self.app.mouse_captured
+        return (
+            self.wrap
+            and isinstance(captured, _SplitPaneDivider)
+            and captured.defer_until_drag_ends(self._resize_wrapped)
+        )
 
     def _update_layout(self) -> None:
         minimum_width = self._panes.min_first + self._panes.min_second + 1
@@ -1008,6 +1036,9 @@ class DiffView(Widget):
 
     def _rebuild(self) -> None:
         self._rebuild_pending = False
+        # A queued rebuild can arrive after the divider has captured the mouse.
+        if self._defer_wrapped_rebuild():
+            return
         self._highlight_source()
         base = self.rich_style
         component = self.get_component_rich_style
@@ -1036,7 +1067,7 @@ class DiffView(Widget):
             lines: list[_RenderedRow] = []
             for row in self._visible_rows(self._unified_rows):
                 if isinstance(row, _ContextGap):
-                    lines.append(self._context_row(row, width))
+                    lines.append(self._context_row(row))
                     continue
                 left, right = row
                 line = right if right is not None else left
@@ -1104,26 +1135,16 @@ class DiffView(Widget):
         left_lines: list[_RenderedRow] = []
         right_lines: list[_RenderedRow] = []
         empty_style = self.get_component_rich_style("diff-view--empty")
-        left_gap = _RenderedRow(
-            Strip([Segment("╱" * left_width, empty_style)], left_width),
-            empty_style,
-            pinned=True,
-        )
-        right_gap = _RenderedRow(
-            Strip([Segment("╱" * right_width, empty_style)], right_width),
-            empty_style,
-            pinned=True,
-        )
+        gap = _RenderedRow(Strip([]), empty_style, pinned=True, gap=True)
         base = styles[" "].body
-        left_blank = _RenderedRow(Strip.blank(left_width, base), base)
-        right_blank = _RenderedRow(Strip.blank(right_width, base), base)
+        blank = _RenderedRow(Strip([]), base)
         for row in self._visible_rows(self._split_rows):
             if isinstance(row, _ContextGap):
-                control = self._context_row(row, left_width)
+                control = self._context_row(row)
                 left_lines.append(control)
                 right_lines.append(
                     _RenderedRow(
-                        Strip.blank(right_width, control.fill),
+                        Strip([]),
                         control.fill,
                         pinned=True,
                     )
@@ -1146,12 +1167,10 @@ class DiffView(Widget):
             )
             for a, b in zip_longest(lhs, rhs):
                 left_lines.append(
-                    a if a is not None else (left_gap if left is None else left_blank)
+                    a if a is not None else (gap if left is None else blank)
                 )
                 right_lines.append(
-                    b
-                    if b is not None
-                    else (right_gap if right is None else right_blank)
+                    b if b is not None else (gap if right is None else blank)
                 )
 
         if self._caret is not None:
@@ -1161,9 +1180,9 @@ class DiffView(Widget):
             )
             if side == 0:
                 left_lines.extend(extra)
-                right_lines.extend([right_blank] * len(extra))
+                right_lines.extend([blank] * len(extra))
             else:
-                left_lines.extend([left_blank] * len(extra))
+                left_lines.extend([blank] * len(extra))
                 right_lines.extend(extra)
 
         y = self._pending_scroll_y
@@ -1174,15 +1193,19 @@ class DiffView(Widget):
         try:
             self._original.set_lines(left_lines, self.wrap)
             self._modified.set_lines(right_lines, self.wrap)
-            # Match the visible row count without showing a scrollbar on a pane that fits.
-            left_bar = self._original.scrollbar_size_horizontal
-            right_bar = self._modified.scrollbar_size_horizontal
-            self._original.styles.margin = (0, 0, max(0, right_bar - left_bar), 0)
-            self._modified.styles.margin = (0, 0, max(0, left_bar - right_bar), 0)
+            self._align_split_scrollbars()
             self._modified.scroll_to(y=y, animate=False)
             self._original.scroll_to(y=self._modified.scroll_y, animate=False)
         finally:
             self._syncing_scroll = False
+
+    def _align_split_scrollbars(self) -> None:
+        if self._panes.display:
+            # Keep both panes the same height when only one needs a scrollbar.
+            left_bar = self._original.scrollbar_size_horizontal
+            right_bar = self._modified.scrollbar_size_horizontal
+            self._original.styles.margin = (0, 0, max(0, right_bar - left_bar), 0)
+            self._modified.styles.margin = (0, 0, max(0, left_bar - right_bar), 0)
 
     def _highlight_source(self) -> None:
         if self._language is None:

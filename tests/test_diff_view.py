@@ -6,6 +6,7 @@ import pytest
 from anytext.app import App, ComposeResult
 from anytext.pilot import Pilot
 from anytext.scroll_view import ScrollView
+from anytext.widget import Widget
 from anytext.widgets import DiffView, SplitPane
 
 
@@ -143,6 +144,72 @@ async def test_missing_final_newline_is_visible() -> None:
             child for child in diff.children if isinstance(child, ScrollView)
         )
         assert "⟨no newline⟩" in unified.render_line(1).text
+
+
+@pytest.mark.parametrize("wrap", [False, True])
+async def test_outer_divider_resizes_diff_without_rebuilding_during_drag(wrap):
+    diff = DiffView("same\n", "x" * 21 + "\nsame\n", split=True, wrap=wrap)
+    outer = SplitPane(diff, Widget())
+
+    class SplitApp(App):
+        def compose(self) -> ComposeResult:
+            yield outer
+
+    async with SplitApp().run_test(size=(120, 20)) as pilot:
+        await wait_for_diff_layout(pilot, diff)
+        left, right = diff._panes.first, diff._panes.second
+        width = left.size.width
+        divider = outer.divider
+        x, y = divider.region.offset
+        assert right.virtual_size.height == 2
+        assert not right.show_horizontal_scrollbar
+
+        assert await pilot.mouse_down(divider)
+        # Mouse-down delivery is queued. Take the baseline once the drag owns capture.
+        await wait_for_diff_layout(
+            pilot, diff, lambda: pilot.app.mouse_captured is divider
+        )
+        rows = left._lines, right._lines
+        if wrap:
+            diff.notify_style_update()
+        await pilot.hover(offset=(x - 24, y))
+        await wait_for_diff_layout(pilot, diff, lambda: left.size.width < width)
+        assert pilot.app.mouse_captured is divider
+        assert left._lines is rows[0] and right._lines is rows[1]
+        assert left.render_line(0).text == "╱" * left.scrollable_content_region.width
+
+        await pilot.mouse_up(offset=(x - 24, y))
+        if wrap:
+            await wait_for_diff_layout(
+                pilot, diff, lambda: right.virtual_size.height == 3
+            )
+            assert not right.show_horizontal_scrollbar
+        else:
+            await wait_for_diff_layout(
+                pilot, diff, lambda: right.show_horizontal_scrollbar
+            )
+            assert left._lines is rows[0] and right._lines is rows[1]
+            assert right.virtual_size.height == 2
+
+
+async def test_unwrapped_diff_uses_scrollbar_column_when_content_fits() -> None:
+    diff = DiffView("short\n", split=True, wrap=False, annotations=False)
+    async with DiffApp(diff).run_test(size=(45, 8)) as pilot:
+        await wait_for_diff_layout(pilot, diff)
+        right = diff._panes.second
+        width = right.content_size.width
+        line = "x" * (width - 2)
+        diff.set_text(line + "\n", line + "\n")
+        await wait_for_diff_layout(
+            pilot, diff, lambda: line in right.render_line(0).text
+        )
+        assert right.scrollable_content_region.width == width
+        assert not right.show_horizontal_scrollbar
+
+        diff.set_text((line + "\n") * 20, (line + "\n") * 20)
+        await wait_for_diff_layout(pilot, diff, lambda: right.show_vertical_scrollbar)
+        assert right.scrollable_content_region.width == width - 2
+        assert right.show_horizontal_scrollbar
 
 
 async def test_divider_resize_rewraps_and_keeps_split_scroll_in_sync() -> None:
