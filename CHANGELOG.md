@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 
+## [9.6.1] - 2026-12-15
+
+### Fixed
+
+- Reuse unwrapped diff rows when resizing panes.
+- Reflow wrapped diffs after the divider is released.
+- Reclaim the scrollbar gutter for unwrapped diffs that fit vertically.
+
 ## [9.6.0] - 2026-12-10
 
 ### Added
